@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.gustavonline.icloud-drive",
+  "name": "iCloud Drive",
+  "version": "0.1.0",
+  "author": "Gustav Andersen",
+  "description": "A native Omarchy bar launcher for iCloud Drive",
+  "kinds": ["bar-widget"],
+  "entryPoints": {"barWidget": "ICloudDrive.qml"},
+  "barWidget": {
+    "displayName": "iCloud Drive",
+    "description": "Open or close iCloud Drive",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Keep repeated taps from creating more than one iCloud Drive app window.
+runtime_dir="${XDG_RUNTIME_DIR:-/tmp}"
+exec 9>"$runtime_dir/icloud-drive-toggle.lock"
+flock -n 9 || exit 0
+
+window_regex='www\.icloud\.com__iclouddrive_'
+
+find_window() {
+  hyprctl clients -j 2>/dev/null \
+    | jq -r --arg pattern "$window_regex" \
+      'first(.[] | select((.class // "") | test($pattern; "i"))) | .address // empty'
+}
+
+place_window() {
+  local address="$1"
+  local monitor_id monitor_x monitor_y monitor_width monitor_height
+  local reserve_left reserve_top reserve_right reserve_bottom
+  local available_width available_height width height x y
+
+  monitor_id="$(hyprctl clients -j 2>/dev/null \
+    | jq -r --arg address "$address" \
+      'first(.[] | select(.address == $address)) | .monitor // empty')"
+  [[ -n "$monitor_id" ]] || return 0
+
+  read -r monitor_x monitor_y monitor_width monitor_height \
+    reserve_left reserve_top reserve_right reserve_bottom < <(
+      hyprctl monitors -j 2>/dev/null \
+        | jq -r --argjson monitor "$monitor_id" '
+          first(.[] | select(.id == $monitor))
+          | [
+              .x,
+              .y,
+              ((.width / .scale) | floor),
+              ((.height / .scale) | floor),
+              .reserved[0],
+              .reserved[1],
+              .reserved[2],
+              .reserved[3]
+            ]
+          | @tsv
+        '
+    )
+
+  [[ -n "${monitor_width:-}" ]] || return 0
+  available_width=$((monitor_width - reserve_left - reserve_right))
+  available_height=$((monitor_height - reserve_top - reserve_bottom))
+
+  width=920
+  height=650
+  (( width > available_width - 72 )) && width=$((available_width - 72))
+  (( height > available_height - 72 )) && height=$((available_height - 72))
+
+  # iCloud starts in the lower-right, distinct from Notion Calendar.
+  x=$((monitor_x + reserve_left + available_width - width - 36))
+  y=$((monitor_y + reserve_top + available_height - height - 36))
+
+  hyprctl dispatch \
+    "hl.dsp.window.float({ action = \"set\", window = \"address:$address\" })" >/dev/null
+  hyprctl dispatch \
+    "hl.dsp.window.resize({ x = $width, y = $height, relative = false, window = \"address:$address\" })" >/dev/null
+  hyprctl dispatch \
+    "hl.dsp.window.move({ x = $x, y = $y, relative = false, window = \"address:$address\" })" >/dev/null
+  hyprctl dispatch \
+    "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null
+}
+
+closed_any=false
+for _ in 1 2 3 4 5 6; do
+  address="$(find_window)"
+  [[ -z "$address" ]] && break
+
+  hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null
+  hyprctl dispatch 'hl.dsp.window.close()' >/dev/null
+  closed_any=true
+  sleep 0.12
+done
+
+if [[ "$closed_any" == false ]]; then
+  # Close fd 9 in the child so the short-lived toggle lock is not held by the
+  # Chromium process for the lifetime of the web app.
+  omarchy-launch-webapp https://www.icloud.com/iclouddrive/ 9>&- >/dev/null 2>&1 &
+
+  # Keep the launcher lock until the compositor has registered the window, so
+  # repeated touch taps during startup cannot create another instance.
+  for _ in {1..50}; do
+    sleep 0.1
+    address="$(find_window)"
+    if [[ -n "$address" ]]; then
+      place_window "$address"
+      break
+    fi
+  done
+fi
