@@ -2,9 +2,42 @@
 
 set -euo pipefail
 
+action="${1:-toggle}"
+window_width="${2:-920}"
+window_height="${3:-650}"
+
+fail() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+for required in hyprctl jq; do
+  command -v "$required" >/dev/null || fail "Missing required command: $required"
+done
+
+if [[ "$action" == status ]]; then
+  if hyprctl clients -j 2>/dev/null \
+    | jq -e --arg pattern 'www\.icloud\.com__iclouddrive_' \
+      'any(.[]; (.class // "") | test($pattern; "i"))' >/dev/null; then
+    printf 'open\n'
+  else
+    printf 'closed\n'
+  fi
+  exit 0
+fi
+
+[[ "$action" == toggle ]] || fail "Usage: ${0##*/} [status|toggle [WIDTH HEIGHT]]"
+[[ "$window_width" =~ ^[0-9]+$ ]] && (( window_width >= 320 && window_width <= 3840 )) \
+  || fail "Window width must be an integer from 320 to 3840"
+[[ "$window_height" =~ ^[0-9]+$ ]] && (( window_height >= 240 && window_height <= 2160 )) \
+  || fail "Window height must be an integer from 240 to 2160"
+for required in flock omarchy-launch-webapp; do
+  command -v "$required" >/dev/null || fail "Missing required command: $required"
+done
+
 # Keep repeated taps from creating more than one iCloud Drive app window.
 runtime_dir="${XDG_RUNTIME_DIR:-/tmp}"
-exec 9>"$runtime_dir/icloud-drive-toggle.lock"
+exec 9>"$runtime_dir/icloud-drive-toggle-${UID}.lock"
 flock -n 9 || exit 0
 
 window_regex='www\.icloud\.com__iclouddrive_'
@@ -49,8 +82,8 @@ place_window() {
   available_width=$((monitor_width - reserve_left - reserve_right))
   available_height=$((monitor_height - reserve_top - reserve_bottom))
 
-  width=920
-  height=650
+  width=$window_width
+  height=$window_height
   (( width > available_width - 72 )) && width=$((available_width - 72))
   (( height > available_height - 72 )) && height=$((available_height - 72))
 
@@ -91,7 +124,11 @@ if [[ "$closed_any" == false ]]; then
     address="$(find_window)"
     if [[ -n "$address" ]]; then
       place_window "$address"
-      break
+      printf 'opened\n'
+      exit 0
     fi
   done
+  fail "iCloud Drive did not appear within five seconds"
 fi
+
+printf 'closed\n'
